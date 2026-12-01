@@ -17,11 +17,13 @@ fn fixture(
             prefetch: false,
         },
         spec: "test".into(),
+        device: None,
         names: vec!["test".into()],
         loading: Mutex::new(None),
         gate: Arc::default(),
         operation: Arc::default(),
         idle_since: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(60)),
+        estimated_vram_bytes: std::sync::Mutex::new(0),
         instance: std::sync::Mutex::new(None),
     });
     (
@@ -638,11 +640,13 @@ async fn actual_instance_guard_protects_a_port_selected_under_another_model_name
             prefetch: false,
         },
         spec: "other".into(),
+        device: None,
         names: vec!["other".into()],
         loading: Mutex::new(None),
         gate: Arc::default(),
         operation: Arc::default(),
         idle_since: std::sync::Mutex::new(std::time::Instant::now() - Duration::from_secs(60)),
+        estimated_vram_bytes: std::sync::Mutex::new(0),
         instance: std::sync::Mutex::new(Some(("runtime-2".into(), "shared".into(), 2345))),
     });
     Arc::get_mut(&mut lifecycle)

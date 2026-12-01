@@ -7,7 +7,9 @@ use tokio::sync::{
     Mutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc, watch,
 };
 
+mod handoff;
 pub(in crate::runtime) mod sources;
+pub(crate) use handoff::ExclusiveGpuHandoffRequest;
 type LoadResult = Option<Result<(), String>>;
 
 use super::{IntentSource, ModelIntent, UnloadOptions, UnloadTarget};
@@ -29,11 +31,13 @@ pub(crate) struct NativeModelLifecycle {
 struct Residency {
     policy: ModelLifecycle,
     spec: String,
+    device: Option<String>,
     names: Vec<String>,
     loading: Mutex<Option<watch::Receiver<LoadResult>>>,
     gate: Arc<RwLock<()>>,
     operation: Arc<Mutex<()>>,
     idle_since: std::sync::Mutex<std::time::Instant>,
+    estimated_vram_bytes: std::sync::Mutex<u64>,
     instance: std::sync::Mutex<Option<(String, String, u16)>>,
 }
 
@@ -427,101 +431,43 @@ impl NativeModelLifecycle {
             .await
     }
 
+    /// Acquire a VRAM-aware and device-scoped exclusive GPU handoff lease.
+    #[cfg(test)]
+    pub(crate) async fn acquire_exclusive_gpu_handoff_for_request(
+        self: &Arc<Self>,
+        request: &ExclusiveGpuHandoffRequest,
+    ) -> Result<ExclusiveGpuHandoffLease> {
+        handoff::acquire_handoff_with_request(self, request, LOAD_TIMEOUT).await
+    }
+
     async fn acquire_exclusive_gpu_handoff_with_timeout(
         self: &Arc<Self>,
         timeout: Duration,
     ) -> Result<ExclusiveGpuHandoffLease> {
-        tokio::time::timeout(timeout, async {
-            let mut gates = Vec::with_capacity(self.models.len());
-            for (model, residency) in &self.models {
-                let operation = residency.operation.clone().lock_owned().await;
-                let gate = self
-                    .acquire_gate_write(residency, "exclusive_gpu_handoff_write")
-                    .await;
-                let instance = residency
-                    .instance
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let gate = if let Some((instance_id, _, _)) = instance {
-                    let (completion, result) = tokio::sync::oneshot::channel();
-                    let intent = ModelIntent::Unload {
-                        intent_id: None,
-                        canonical_model_ref: Some(model.clone()),
-                        target: UnloadTarget::Instance(instance_id.clone()),
-                        options: UnloadOptions {
-                            force: false,
-                            ..Default::default()
-                        },
-                        source: IntentSource::NativeLifecycle,
-                        completion: Some(completion),
-                    };
-                    self.intents
-                        .send(intent)
-                        .await
-                        .context("native model lifecycle unavailable for plugin GPU handoff")?;
-                    // Once the unload intent is accepted by the control loop,
-                    // transfer ownership of the write gate and operation lock
-                    // to a detached task so timeout or caller cancellation
-                    // keeps the gate held until unload finishes and still
-                    // clears the matching instance record.
-                    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                    let residency_for_task = residency.clone();
-                    let model_name = model.clone();
-                    tokio::spawn(async move {
-                        let _operation = operation;
-                        let outcome = match result.await {
-                            Err(_) => Err(anyhow::anyhow!(
-                                "native model unload interrupted during plugin GPU handoff"
-                            )),
-                            Ok(Ok(_)) => {
-                                let mut slot = residency_for_task
-                                    .instance
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                if slot
-                                    .as_ref()
-                                    .is_some_and(|(id, _, _)| id == &instance_id)
-                                {
-                                    *slot = None;
-                                }
-                                Ok(())
-                            }
-                            Ok(Err(unload_err)) => {
-                                // An earlier owner-requested unload or exit may have already
-                                // freed the GPU and cleared residency while this unload was queued.
-                                let still_resident = residency_for_task
-                                    .instance
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .as_ref()
-                                    .is_some_and(|(id, _, _)| id == &instance_id);
-                                if still_resident {
-                                    Err(unload_err).with_context(|| {
-                                        format!(
-                                            "failed to unload native model '{model_name}' for exclusive_gpu plugin handoff"
-                                        )
-                                    })
-                                } else {
-                                    Ok(())
-                                }
-                            }
-                        };
-                        let _ = done_tx.send(outcome.map(|_| gate));
-                    });
-                    done_rx
-                        .await
-                        .context("native model unload task stopped during plugin GPU handoff")??
-                } else {
-                    drop(operation);
-                    gate
-                };
-                gates.push(gate);
-            }
-            Ok(ExclusiveGpuHandoffLease { _gates: gates })
-        })
-        .await
-        .context("exclusive GPU handoff wait timed out")?
+        handoff::acquire_handoff_with_request(self, &ExclusiveGpuHandoffRequest::default(), timeout)
+            .await
+    }
+
+    /// Record the estimated VRAM footprint (bytes) of a resident on-demand model
+    /// for selective LRU eviction.
+    #[cfg(test)]
+    pub(crate) fn record_vram_bytes(&self, model: &str, bytes: u64) {
+        if let Some((_, residency)) = self.residency(model) {
+            *residency
+                .estimated_vram_bytes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = bytes;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_idle_since_for_test(&self, model: &str, instant: std::time::Instant) {
+        if let Some((_, residency)) = self.residency(model) {
+            *residency
+                .idle_since
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = instant;
+        }
     }
 
     /// Spawn only the real load; cancelled callers leave no queued acquisition jobs.
@@ -747,12 +693,24 @@ fn configured_residencies(config: &crate::plugin::MeshConfig) -> BTreeMap<String
                                 .and_then(|hardware| hardware.model_path.clone())
                         })
                         .unwrap_or_else(|| model.model.clone()),
+                    device: model
+                        .hardware
+                        .as_ref()
+                        .and_then(|hardware| hardware.device.clone())
+                        .or_else(|| {
+                            config
+                                .defaults
+                                .as_ref()
+                                .and_then(|defaults| defaults.hardware.as_ref())
+                                .and_then(|hardware| hardware.device.clone())
+                        }),
                     names: sources::model_names(config, model),
                     loading: Mutex::new(None),
                     policy: model.lifecycle.clone(),
                     gate: Arc::default(),
                     operation: Arc::default(),
                     idle_since: std::sync::Mutex::new(std::time::Instant::now()),
+                    estimated_vram_bytes: std::sync::Mutex::new(0),
                     instance: std::sync::Mutex::new(None),
                 }),
             )
