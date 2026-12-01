@@ -765,6 +765,7 @@ async fn exclusive_gpu_plugin_without_native_lifecycle_takes_no_handoff() {
         &ClientStream::null(),
         PLUGIN_NAME,
         Some(PLUGIN_MODEL),
+        mesh_llm_events::logging::identifiers::RequestId::new(),
     )
     .await;
     assert!(
@@ -831,6 +832,143 @@ async fn endpoint_route_without_a_plugin_provider_takes_no_gpu_handoff() {
     assert!(
         intents.try_recv().is_err(),
         "a route with no plugin provider must not unload native models"
+    );
+    node.endpoint.close().await;
+}
+
+async fn acquire_outer_handoff(
+    node: &mesh::Node,
+    intents: &mut tokio::sync::mpsc::Receiver<ModelIntent>,
+    targets_tx: &tokio::sync::watch::Sender<election::ModelTargets>,
+) -> crate::runtime::native_model_lifecycle::ExclusiveGpuHandoffLease {
+    let lifecycle = node
+        .native_model_lifecycle
+        .get()
+        .expect("managed lifecycle")
+        .clone();
+    let acquire = tokio::spawn(async move { lifecycle.acquire_exclusive_gpu_handoff().await });
+    let ModelIntent::Unload {
+        completion: Some(completion),
+        ..
+    } = tokio::time::timeout(std::time::Duration::from_secs(5), intents.recv())
+        .await
+        .expect("unload intent should arrive")
+        .expect("intent channel open")
+    else {
+        panic!("expected unload intent");
+    };
+    targets_tx.send_modify(|t| t.targets.clear());
+    completion
+        .send(Ok(RuntimeUnloadResponse {
+            model: NATIVE_MODEL.into(),
+            instance_id: "runtime-1".into(),
+            unloaded: true,
+        }))
+        .unwrap();
+    acquire
+        .await
+        .expect("outer handoff task should join")
+        .expect("outer exclusive handoff should succeed")
+}
+
+#[tokio::test]
+async fn reentrant_exclusive_gpu_plugin_call_fails_immediately_with_503_reentrant_code() {
+    let (node, mut intents, targets_tx, _config_dir) =
+        node_with_plugin_and_on_demand_native(Some(true)).await;
+
+    // Hold the exclusive_gpu handoff gate as if an outer plugin request is in flight.
+    let _held = acquire_outer_handoff(&node, &mut intents, &targets_tx).await;
+
+    let request = tests::plugin_only_request(PLUGIN_MODEL);
+    let _reentrant =
+        super::super::nested_inference::ExclusiveGpuCallerGuard::new(request.request_id);
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        plugin_gpu_handoff::acquire_for_plugin(
+            &node,
+            &ClientStream::null(),
+            PLUGIN_NAME,
+            Some(PLUGIN_MODEL),
+            request.request_id,
+        ),
+    )
+    .await
+    .expect("re-entrant exclusive_gpu call must fail fast instead of waiting 300s");
+
+    let err = match outcome {
+        Err(err) => err,
+        Ok(_) => panic!("re-entrant exclusive_gpu call must be rejected"),
+    };
+    let dispatch_outcome = err.into_outcome();
+    assert_eq!(
+        plugin_gpu_handoff::handoff_failure_code(&dispatch_outcome),
+        Some(plugin_gpu_handoff::HANDOFF_REENTRANT_CODE)
+    );
+    assert!(
+        intents.try_recv().is_err(),
+        "re-entrant rejection must not emit any unload intent"
+    );
+    node.endpoint.close().await;
+}
+
+#[tokio::test]
+async fn reentrant_native_model_call_from_exclusive_gpu_plugin_fails_immediately_with_503_reentrant_code()
+ {
+    let (node, mut intents, targets_tx, _config_dir) =
+        node_with_plugin_and_on_demand_native(Some(true)).await;
+
+    // Hold the exclusive_gpu handoff gate as if an outer plugin request is in flight.
+    let _held = acquire_outer_handoff(&node, &mut intents, &targets_tx).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let mut client = client_res.unwrap();
+    let (server, _) = server_res.unwrap();
+
+    let mut request = tests::plugin_only_request(NATIVE_MODEL);
+    let _reentrant =
+        super::super::nested_inference::ExclusiveGpuCallerGuard::new(request.request_id);
+    let targets = election::ModelTargets::default();
+    let affinity = affinity::AffinityRouter::new();
+    let ctx = IngressRouteContext {
+        node: &node,
+        targets: &targets,
+        affinity: &affinity,
+        plugin_manager: None,
+        requested_by_node_id: None,
+        automatic_retry: None,
+        #[cfg(test)]
+        exchange_channel: None,
+    };
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        native_residency::route_request(
+            false,
+            server.into(),
+            &mut request,
+            &ctx,
+            Some(NATIVE_MODEL),
+            None,
+            OpenAiRouteObserver::default(),
+        ),
+    )
+    .await
+    .expect("re-entrant native model call must fail fast instead of waiting 300s");
+
+    assert_responded_status(outcome, 503);
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(
+        response.contains(plugin_gpu_handoff::HANDOFF_REENTRANT_CODE),
+        "expected reentrant error code in 503 body: {response}"
+    );
+    assert!(
+        intents.try_recv().is_err(),
+        "re-entrant native rejection must not emit any load or unload intent"
     );
     node.endpoint.close().await;
 }

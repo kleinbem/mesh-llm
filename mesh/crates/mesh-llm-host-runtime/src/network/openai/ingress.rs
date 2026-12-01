@@ -948,8 +948,8 @@ async fn finish_plugin_response(
     outcome: proxy::RouteDispatchOutcome,
 ) -> (proxy::RouteDispatchOutcome, Option<ClientStream>) {
     if !outcome.response_written() && !matches!(outcome, proxy::RouteDispatchOutcome::Dropped(_)) {
-        let write_result = if plugin_gpu_handoff::is_handoff_failure(&outcome) {
-            plugin_gpu_handoff::send_handoff_failed(stream, model_name, observer).await
+        let write_result = if let Some(code) = plugin_gpu_handoff::handoff_failure_code(&outcome) {
+            plugin_gpu_handoff::send_handoff_error(stream, model_name, code, observer).await
         } else {
             proxy::send_503_observed(
                 stream,

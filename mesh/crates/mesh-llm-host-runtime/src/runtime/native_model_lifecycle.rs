@@ -190,6 +190,11 @@ impl NativeModelLifecycle {
         self.residency(model).is_some()
     }
 
+    /// Report whether this node has any managed on-demand native models.
+    pub(crate) fn has_managed_models(&self) -> bool {
+        !self.models.is_empty()
+    }
+
     /// List configured on-demand model identifiers, including cold models.
     pub(crate) fn model_names(&self) -> impl Iterator<Item = &String> {
         self.models

@@ -104,6 +104,13 @@ pub(super) async fn route_request(
         Ok(outcome) => return outcome,
         Err(stream) => stream,
     };
+    let stream =
+        match reject_if_reentrant_exclusive_gpu(stream, request.request_id, model_name, observer)
+            .await
+        {
+            Ok(outcome) => return outcome,
+            Err(stream) => stream,
+        };
     if !local_may_serve_current_request(ctx.node).await {
         return cold_failure(
             local_only,
@@ -126,6 +133,33 @@ pub(super) async fn route_request(
         observer,
     )
     .await
+}
+
+/// Reject nested loopback inference from a plugin holding an `exclusive_gpu`
+/// handoff before it blocks for 300 s on a local managed native model load.
+async fn reject_if_reentrant_exclusive_gpu(
+    stream: ClientStream,
+    request_id: mesh_llm_events::logging::identifiers::RequestId,
+    model_name: &str,
+    observer: OpenAiRouteObserver<'_>,
+) -> Result<proxy::RouteDispatchOutcome, ClientStream> {
+    if !super::super::nested_inference::is_exclusive_gpu_caller(request_id) {
+        return Err(stream);
+    }
+    tracing::warn!(
+        model = %model_name,
+        "rejected re-entrant native model load from nested exclusive_gpu plugin inference"
+    );
+    Ok(response_outcome(
+        503,
+        plugin_gpu_handoff::send_handoff_error(
+            stream,
+            model_name,
+            plugin_gpu_handoff::HANDOFF_REENTRANT_CODE,
+            observer,
+        )
+        .await,
+    ))
 }
 
 /// Consult workload-compatible hosts in this membership before demanding local memory.

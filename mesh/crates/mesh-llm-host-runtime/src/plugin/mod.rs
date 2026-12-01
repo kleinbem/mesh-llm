@@ -8,6 +8,7 @@ mod exchange_permissions;
 pub(crate) mod exchange_policy;
 mod exchange_status;
 mod exchange_streams;
+pub(crate) mod exclusive_gpu_holders;
 mod health;
 mod identity_registration;
 mod identity_registry;
@@ -157,6 +158,7 @@ pub(in crate::plugin) struct PluginManagerInner {
     pub(in crate::plugin) shutting_down: AtomicBool,
     pub(in crate::plugin) private_invocations: private_invocations::PrivateInvocations,
     pub(in crate::plugin) tiered_invocations: tiered_invocations::TieredInvocations,
+    pub(in crate::plugin) exclusive_gpu_holders: exclusive_gpu_holders::ExclusiveGpuHolders,
     #[cfg(test)]
     pub(in crate::plugin) bridged_plugins: BTreeSet<String>,
     #[cfg(test)]
@@ -267,6 +269,7 @@ impl PluginManager {
                 shutting_down: AtomicBool::new(false),
                 private_invocations: Default::default(),
                 tiered_invocations: Default::default(),
+                exclusive_gpu_holders: Default::default(),
                 #[cfg(test)]
                 bridged_plugins: BTreeSet::new(),
                 #[cfg(test)]
@@ -498,6 +501,7 @@ impl PluginManager {
                 shutting_down: AtomicBool::new(false),
                 private_invocations: Default::default(),
                 tiered_invocations: Default::default(),
+                exclusive_gpu_holders: Default::default(),
                 bridged_plugins: plugin_names
                     .iter()
                     .map(|name| (*name).to_string())
@@ -532,6 +536,7 @@ impl PluginManager {
                 shutting_down: AtomicBool::new(false),
                 private_invocations: Default::default(),
                 tiered_invocations: Default::default(),
+                exclusive_gpu_holders: Default::default(),
                 bridged_plugins: BTreeSet::new(),
                 test_endpoints: Arc::new(Mutex::new(Vec::new())),
                 test_inference_endpoints: Arc::new(Mutex::new(Vec::new())),
@@ -1013,6 +1018,17 @@ impl PluginManager {
         plugin_name: &str,
     ) -> Option<private_invocations::NestedScope> {
         self.inner.private_invocations.nested_scope(plugin_name)
+    }
+
+    pub(crate) fn enter_exclusive_gpu_handoff(
+        &self,
+        plugin_name: &str,
+    ) -> exclusive_gpu_holders::ExclusiveGpuHolderGuard {
+        self.inner.exclusive_gpu_holders.enter(plugin_name)
+    }
+
+    pub(crate) fn is_holding_exclusive_gpu(&self, plugin_name: &str) -> bool {
+        self.inner.exclusive_gpu_holders.is_holding(plugin_name)
     }
 
     pub async fn invoke_virtual_model(

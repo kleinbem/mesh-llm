@@ -1883,6 +1883,7 @@ pub async fn route_http_endpoint_request(
         tcp_stream,
         route_metadata.provider,
         model,
+        request.request_id,
     ))
     .await
     {
