@@ -11,17 +11,15 @@ use crate::response::{
     tool_proposal_response,
 };
 use crate::tool_guard::enforce_tool_call_contract;
-use crate::turn::DecisionResolution;
+use crate::turn::{DecisionResolution, ResolvedDecision};
 use crate::worker::WorkerRole;
-use serde_json::Value;
 
 // ─── Decision resolution ─────────────────────────────────────────────
 
-/// Returns (response body, reducer_used, reducer_attempts).
 pub(crate) async fn resolve_decision(
     config: &GatewayConfig,
     request: DecisionResolution<'_>,
-) -> (Value, bool, u32) {
+) -> ResolvedDecision {
     let DecisionResolution {
         session,
         decision,
@@ -34,28 +32,32 @@ pub(crate) async fn resolve_decision(
 
     match decision {
         arbiter::Decision::Answer(text) => {
-            if let Some(tool) = forced_tool.filter(|_| has_tools) {
-                (
-                    tool_call_response(&tool.name, &tool.fallback_arguments),
-                    false,
-                    0,
-                )
+            let response_body = if let Some(tool) = forced_tool.filter(|_| has_tools) {
+                tool_call_response(&tool.name, &tool.fallback_arguments)
             } else {
-                (chat_response(&text), false, 0)
+                chat_response(&text)
+            };
+            ResolvedDecision {
+                response_body,
+                reducer_used: false,
+                reducer_attempts: 0,
+                synthesized: false,
             }
         }
         arbiter::Decision::ToolCall { name, arguments } => {
-            if has_tools {
-                (tool_call_response(&name, &arguments), false, 0)
+            let response_body = if has_tools {
+                tool_call_response(&name, &arguments)
             } else {
-                (
-                    error_response(
-                        "MoA selected a tool call, but tools are disabled for this turn",
-                        MOA_ERR_NO_USABLE_ANSWER,
-                    ),
-                    false,
-                    0,
+                error_response(
+                    "MoA selected a tool call, but tools are disabled for this turn",
+                    MOA_ERR_NO_USABLE_ANSWER,
                 )
+            };
+            ResolvedDecision {
+                response_body,
+                reducer_used: false,
+                reducer_attempts: 0,
+                synthesized: false,
             }
         }
         arbiter::Decision::NeedsReducer { reason } => {
@@ -105,54 +107,63 @@ pub(crate) async fn resolve_decision(
 
             match chosen {
                 Some(reduced) => match reduced.kind {
-                    normalize::OutputKind::ToolProposal => {
-                        // See the matching block in `handle_tool_result`:
-                        // emit `tool_calls` whenever `tool_name` is present,
-                        // defaulting `arguments` to `{}` via
-                        // `tool_call_response`. Agent harnesses key on
-                        // `tool_calls` rather than scanning prose, so the
-                        // previous "both name AND args required" gate would
-                        // silently fall back to a chat_response and break
-                        // the calling agent's tool loop.
-                        (tool_proposal_response(&reduced, has_tools), true, attempts)
-                    }
+                    normalize::OutputKind::ToolProposal => ResolvedDecision {
+                        // Emit `tool_calls` whenever `tool_name` is present so
+                        // agent harnesses stay in their tool loop.
+                        response_body: tool_proposal_response(&reduced, has_tools),
+                        reducer_used: true,
+                        reducer_attempts: attempts,
+                        synthesized: false,
+                    },
                     normalize::OutputKind::Uncertainty => {
-                        if let Some(tool) = forced_tool.filter(|_| has_tools) {
-                            (
-                                tool_call_response(&tool.name, &tool.fallback_arguments),
-                                true,
-                                attempts,
-                            )
+                        let response_body = if let Some(tool) = forced_tool.filter(|_| has_tools) {
+                            tool_call_response(&tool.name, &tool.fallback_arguments)
                         } else {
-                            (fallback_worker_response(outputs), true, attempts)
+                            fallback_worker_response(outputs)
+                        };
+                        ResolvedDecision {
+                            response_body,
+                            reducer_used: true,
+                            reducer_attempts: attempts,
+                            synthesized: false,
                         }
                     }
                     _ => {
                         if let Some(tool) = forced_tool.filter(|_| has_tools) {
-                            (
-                                tool_call_response(&tool.name, &tool.fallback_arguments),
-                                true,
-                                attempts,
-                            )
+                            ResolvedDecision {
+                                response_body: tool_call_response(
+                                    &tool.name,
+                                    &tool.fallback_arguments,
+                                ),
+                                reducer_used: true,
+                                reducer_attempts: attempts,
+                                synthesized: false,
+                            }
                         } else {
-                            (chat_response(&reduced.payload), true, attempts)
+                            ResolvedDecision {
+                                response_body: chat_response(&reduced.payload),
+                                reducer_used: true,
+                                reducer_attempts: attempts,
+                                synthesized: true,
+                            }
                         }
                     }
                 },
                 None => {
                     tracing::warn!("moa: all reducer candidates failed, using best worker");
-                    // reducer_used=false here because the reducer did NOT
-                    // produce the output we're returning — we fell back to
-                    // a worker. attempts still reflects what was spawned so
-                    // observability can see "we tried N times and all failed".
-                    if let Some(tool) = forced_tool.filter(|_| has_tools) {
-                        (
-                            tool_call_response(&tool.name, &tool.fallback_arguments),
-                            false,
-                            attempts,
-                        )
+                    // reducer_used=false because the reducer did NOT produce
+                    // the returned output; attempts still records how many
+                    // reducer candidates were spawned.
+                    let response_body = if let Some(tool) = forced_tool.filter(|_| has_tools) {
+                        tool_call_response(&tool.name, &tool.fallback_arguments)
                     } else {
-                        (fallback_worker_response(outputs), false, attempts)
+                        fallback_worker_response(outputs)
+                    };
+                    ResolvedDecision {
+                        response_body,
+                        reducer_used: false,
+                        reducer_attempts: attempts,
+                        synthesized: false,
                     }
                 }
             }
