@@ -22,11 +22,11 @@ pub struct GatewayConfig {
     /// Reducer timeout.
     pub reducer_timeout: Duration,
     /// Straggler-cutoff grace window: on synthesizing collection turns
-    /// (`grace_finalizes == false`), waits at most this long after the first
-    /// qualifying answer (`conf >= 0.5`) once minimum draft requirements are
-    /// met; on finalizing turns (`grace_finalizes == true`, e.g. tool grace),
-    /// measured from turn dispatch so late proposals ship immediately. Zero
-    /// disables entirely.
+    /// (`grace_finalizes == false`), waits until both `first_answer_grace`
+    /// since dispatch and `min(first_answer_grace, 3s)` since the first
+    /// qualifying answer (`conf >= 0.5`) have elapsed once minimum draft
+    /// requirements are met; on finalizing turns (`grace_finalizes == true`,
+    /// e.g. tool grace), measured from dispatch only. Zero disables entirely.
     pub first_answer_grace: Duration,
     /// Tier-gate patience: when the worker pool mixes a big-tier Strong
     /// worker with small-tier workers, small-tier-only answers and

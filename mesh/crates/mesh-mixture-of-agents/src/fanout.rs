@@ -20,6 +20,13 @@ use serde_json::Value;
 const GRACE_MIN_CONFIDENCE: f32 = 0.5;
 const TOOL_GRACE_MIN_CONFIDENCE: f32 = 0.6;
 
+/// Cap on how long collection-only grace (`grace_finalizes == false`) extends
+/// past the first qualifying answer when `first_answer_grace` is a wide
+/// dispatch budget (10s on a private mesh). Preserves the 10s dispatch ceiling
+/// on normal `<7s` private-mesh turns while guaranteeing
+/// `min(first_answer_grace, 3s)` of peer collection after slower generations.
+const MAX_POST_ANSWER_COLLECTION_GRACE: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GraceMode {
     Disabled,
@@ -122,14 +129,15 @@ pub(crate) async fn gather_workers_incremental(
         }
     };
 
-    // Grace eligibility: once the grace window has elapsed from `grace_anchor`
-    // and `required_for_grace` drafts exist, stop waiting for the slow tail.
-    // Finalizing grace (`grace_finalizes == true`, e.g. `GraceMode::Tool`) keeps
-    // dispatch-relative timing so agent loops ship as soon as a valid proposal
-    // arrives past `first_answer_grace`. Collection-only grace
-    // (`grace_finalizes == false`, answer turns that synthesize) anchors on
-    // `first_qualifying_at` so a slow first draft does not close the collection
-    // window before peers can finish.
+    // Grace eligibility: once `required_for_grace` drafts exist and the grace
+    // deadline has elapsed, stop waiting for the slow tail. Finalizing grace
+    // (`grace_finalizes == true`, e.g. `GraceMode::Tool`) uses dispatch-relative
+    // timing so agent loops ship as soon as a valid proposal arrives past
+    // `first_answer_grace`. Collection-only grace (`grace_finalizes == false`,
+    // answer turns that synthesize) waits until both `first_answer_grace` since
+    // dispatch and `min(first_answer_grace, 3s)` since `first_qualifying_at`
+    // have elapsed, keeping private-mesh dead-peer tail latency bounded while
+    // preventing slow first drafts from closing the window at 0ms.
     let qualifying_count = |outs: &[WorkerOutput]| -> usize {
         if !grace_enabled {
             return 0;
@@ -161,13 +169,15 @@ pub(crate) async fn gather_workers_incremental(
             first_qualifying_at.get_or_insert_with(Instant::now);
         }
         let eligible = qualifying >= required_for_grace;
-        let grace_anchor = if grace_finalizes {
-            Some(dispatched_at)
-        } else {
-            first_qualifying_at
-        };
-        let grace_remaining = match (eligible, grace_anchor) {
-            (true, Some(since)) => first_answer_grace.saturating_sub(since.elapsed()),
+        let dispatch_remaining = first_answer_grace.saturating_sub(dispatched_at.elapsed());
+        let grace_remaining = match (eligible, grace_finalizes, first_qualifying_at) {
+            (true, true, _) => dispatch_remaining,
+            (true, false, Some(since)) => {
+                let post_answer_floor = first_answer_grace
+                    .min(MAX_POST_ANSWER_COLLECTION_GRACE)
+                    .saturating_sub(since.elapsed());
+                dispatch_remaining.max(post_answer_floor)
+            }
             _ => first_answer_grace,
         };
         // While the tier gate is actively holding (strong worker pending,
@@ -193,9 +203,9 @@ pub(crate) async fn gather_workers_incremental(
             join = join_set.join_next() => join,
             _ = tokio::time::sleep(grace_remaining), if armed => {
                 tracing::info!(
-                    "moa: grace expiry after {}ms ({}ms since grace anchor, grace={}ms), {} pending, finalize={}",
+                    "moa: grace expiry after {}ms ({}ms since first qualifying, grace={}ms), {} pending, finalize={}",
                     dispatched_at.elapsed().as_millis(),
-                    grace_anchor.map_or(0, |t| t.elapsed().as_millis()),
+                    first_qualifying_at.map_or(0, |t| t.elapsed().as_millis()),
                     first_answer_grace.as_millis(),
                     total_workers.saturating_sub(total_finished),
                     grace_finalizes,
@@ -1113,5 +1123,64 @@ mod tests {
             "finalizing tool grace must stay dispatch-relative (~350ms, not 350ms + 300ms = 650ms); got {elapsed:?}"
         );
         assert!(matches!(decision, Some(arbiter::Decision::ToolCall { .. })));
+    }
+
+    #[tokio::test]
+    async fn wide_collection_grace_caps_post_answer_tail_while_keeping_slow_turn_floor() {
+        // Prompt diverging drafts (1.5s / 1.6s) under a wide 4s grace (analogous
+        // to t1 <= 7s under private-mesh 10s grace) with a hung peer:
+        // dispatch_remaining (2.5s) governs, so collection stops at ~4.0s from
+        // dispatch instead of 1.5s + 4s = 5.5s.
+        let mut js = tokio::task::JoinSet::new();
+        let dispatched = vec![
+            spawn_worker(
+                &mut js,
+                "w0",
+                WorkerRole::Specialist,
+                1_500,
+                Ok(answer_text("inspect WAL checkpoint lag", 0.7)),
+            ),
+            spawn_worker(
+                &mut js,
+                "w1",
+                WorkerRole::Strong,
+                1_600,
+                Ok(answer_text("verify socket listen backlog", 0.8)),
+            ),
+            spawn_worker(
+                &mut js,
+                "hung",
+                WorkerRole::Fast,
+                30_000,
+                Ok(answer_text("never", 0.6)),
+            ),
+        ];
+
+        let started = std::time::Instant::now();
+        let (outputs, _summaries, decision) = gather_workers_incremental(
+            &mut js,
+            &dispatched,
+            &[],
+            None,
+            GatherPolicy {
+                first_answer_grace: Duration::from_secs(4),
+                grace_mode: GraceMode::Answer,
+                strong_patience: Duration::ZERO,
+                min_grace_answers: 1,
+                grace_finalizes: false,
+            },
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(outputs.len(), 2, "both healthy peers must be collected");
+        assert!(
+            decision.is_none(),
+            "collection-only grace must not finalize"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(3_800) && elapsed < Duration::from_millis(4_800),
+            "wide private-mesh grace must stop at ~4.0s from dispatch rather than 1.5s + 4.0s = 5.5s; got {elapsed:?}"
+        );
     }
 }
