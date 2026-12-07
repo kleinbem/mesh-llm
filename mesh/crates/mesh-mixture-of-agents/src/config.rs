@@ -21,9 +21,10 @@ pub struct GatewayConfig {
     pub hedge_delay: Duration,
     /// Reducer timeout.
     pub reducer_timeout: Duration,
-    /// Chat-only grace: after this long since dispatch, if a single answer
-    /// (conf >= 0.5) is in, accept it instead of waiting for consensus.
-    /// Disabled for tool turns. Zero disables entirely.
+    /// Post-first-answer grace: once the first qualifying answer (conf >= 0.5)
+    /// or tool proposal arrives, wait at most this long for slower peers (once
+    /// minimum draft requirements are met) before stopping collection. Zero
+    /// disables entirely.
     pub first_answer_grace: Duration,
     /// Tier-gate patience: when the worker pool mixes a big-tier Strong
     /// worker with small-tier workers, small-tier-only answers and

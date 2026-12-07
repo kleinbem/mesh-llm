@@ -122,39 +122,46 @@ pub(crate) async fn gather_workers_incremental(
         }
     };
 
-    // Grace eligibility: once the grace window has elapsed and a qualifying
-    // partial decision exists, ship it instead of waiting for the slow tail.
-    // Answer grace handles ordinary chat, including tool-enabled clients that
-    // attach schemas to every request. Tool grace handles obvious tool-intent
-    // prompts, but only when a worker has actually proposed a valid tool.
-    let grace_eligible = |outs: &[WorkerOutput]| -> bool {
+    // Grace eligibility: once the grace window since the first qualifying
+    // output has elapsed and `required_for_grace` drafts exist, stop waiting
+    // for the slow tail. Answer grace handles ordinary chat, including
+    // tool-enabled clients that attach schemas to every request. Tool grace
+    // handles obvious tool-intent prompts, but only when a worker has actually
+    // proposed a valid tool.
+    let qualifying_count = |outs: &[WorkerOutput]| -> usize {
         if !grace_enabled {
-            return false;
+            return 0;
         }
         match grace_mode {
-            GraceMode::Disabled => false,
-            GraceMode::Answer => {
-                outs.iter()
-                    .filter(|o| {
-                        o.kind == normalize::OutputKind::Answer
-                            && o.confidence >= GRACE_MIN_CONFIDENCE
-                    })
-                    .count()
-                    >= min_grace_answers.max(1)
-            }
-            GraceMode::Tool => outs.iter().any(|o| {
+            GraceMode::Disabled => 0,
+            GraceMode::Answer => outs
+                .iter()
+                .filter(|o| {
+                    o.kind == normalize::OutputKind::Answer && o.confidence >= GRACE_MIN_CONFIDENCE
+                })
+                .count(),
+            GraceMode::Tool => usize::from(outs.iter().any(|o| {
                 o.kind == normalize::OutputKind::ToolProposal
                     && o.tool_name.is_some()
                     && o.confidence >= TOOL_GRACE_MIN_CONFIDENCE
-            }),
+            })),
         }
     };
+    let required_for_grace = match grace_mode {
+        GraceMode::Answer => min_grace_answers.max(1),
+        GraceMode::Tool | GraceMode::Disabled => 1,
+    };
+    let mut first_qualifying_at: Option<Instant> = None;
 
     loop {
-        let grace_remaining = if grace_eligible(&outputs) {
-            first_answer_grace.saturating_sub(dispatched_at.elapsed())
-        } else {
-            Duration::from_secs(60 * 60)
+        let qualifying = qualifying_count(&outputs);
+        if qualifying > 0 {
+            first_qualifying_at.get_or_insert_with(Instant::now);
+        }
+        let eligible = qualifying >= required_for_grace;
+        let grace_remaining = match (eligible, first_qualifying_at) {
+            (true, Some(since)) => first_answer_grace.saturating_sub(since.elapsed()),
+            _ => first_answer_grace,
         };
         // While the tier gate is actively holding (strong worker pending,
         // patience not yet expired), arm a wake-up at patience expiry so a
@@ -172,15 +179,16 @@ pub(crate) async fn gather_workers_incremental(
         // inside its patience window — that was the dominant path where a
         // small model's answer pre-empted the strong one. Tool grace is
         // exempt (schema-verified proposals; agent loops stay snappy).
-        let armed = grace_eligible(&outputs) && !(gate_holding && grace_mode == GraceMode::Answer);
+        let armed = eligible && !(gate_holding && grace_mode == GraceMode::Answer);
 
         let join_result = tokio::select! {
             biased;
             join = join_set.join_next() => join,
             _ = tokio::time::sleep(grace_remaining), if armed => {
                 tracing::info!(
-                    "moa: grace expiry after {}ms (grace={}ms), {} pending, finalize={}",
+                    "moa: grace expiry after {}ms ({}ms since first qualifying, grace={}ms), {} pending, finalize={}",
                     dispatched_at.elapsed().as_millis(),
+                    first_qualifying_at.map_or(0, |t| t.elapsed().as_millis()),
                     first_answer_grace.as_millis(),
                     total_workers.saturating_sub(total_finished),
                     grace_finalizes,
