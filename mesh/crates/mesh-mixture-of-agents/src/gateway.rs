@@ -242,10 +242,13 @@ async fn handle_query(
                 // instead — measured 61s on a public mesh against 3-11s for the
                 // released build, for a SHORTER answer.
                 //
-                // Width comes from the grace WINDOW (10s), not from a count
-                // gate: healthy peers all land inside it, and a dead peer costs
-                // 10s rather than 60s. This is also the configuration the
-                // capable-pool win was measured under (71W/8T/1L).
+                // Width comes from the post-first-answer grace WINDOW, not from
+                // a count gate: healthy peers finishing within
+                // `first_answer_grace` after the fastest draft still reach
+                // synthesis, and a dead peer costs `first_answer_grace` past
+                // the first answer (bounded by `worker_timeout`) rather than
+                // riding the full 60s timeout. Note: the earlier 71W/8T/1L
+                // OpenRouter benchmark ran with a 10s dispatch-relative window.
                 1
             },
             // Grace finalizes (ships one worker's answer and stops) ONLY on

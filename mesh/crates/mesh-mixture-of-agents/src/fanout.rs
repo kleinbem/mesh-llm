@@ -122,12 +122,14 @@ pub(crate) async fn gather_workers_incremental(
         }
     };
 
-    // Grace eligibility: once the grace window since the first qualifying
-    // output has elapsed and `required_for_grace` drafts exist, stop waiting
-    // for the slow tail. Answer grace handles ordinary chat, including
-    // tool-enabled clients that attach schemas to every request. Tool grace
-    // handles obvious tool-intent prompts, but only when a worker has actually
-    // proposed a valid tool.
+    // Grace eligibility: once the grace window has elapsed from `grace_anchor`
+    // and `required_for_grace` drafts exist, stop waiting for the slow tail.
+    // Finalizing grace (`grace_finalizes == true`, e.g. `GraceMode::Tool`) keeps
+    // dispatch-relative timing so agent loops ship as soon as a valid proposal
+    // arrives past `first_answer_grace`. Collection-only grace
+    // (`grace_finalizes == false`, answer turns that synthesize) anchors on
+    // `first_qualifying_at` so a slow first draft does not close the collection
+    // window before peers can finish.
     let qualifying_count = |outs: &[WorkerOutput]| -> usize {
         if !grace_enabled {
             return 0;
@@ -159,7 +161,12 @@ pub(crate) async fn gather_workers_incremental(
             first_qualifying_at.get_or_insert_with(Instant::now);
         }
         let eligible = qualifying >= required_for_grace;
-        let grace_remaining = match (eligible, first_qualifying_at) {
+        let grace_anchor = if grace_finalizes {
+            Some(dispatched_at)
+        } else {
+            first_qualifying_at
+        };
+        let grace_remaining = match (eligible, grace_anchor) {
             (true, Some(since)) => first_answer_grace.saturating_sub(since.elapsed()),
             _ => first_answer_grace,
         };
@@ -186,9 +193,9 @@ pub(crate) async fn gather_workers_incremental(
             join = join_set.join_next() => join,
             _ = tokio::time::sleep(grace_remaining), if armed => {
                 tracing::info!(
-                    "moa: grace expiry after {}ms ({}ms since first qualifying, grace={}ms), {} pending, finalize={}",
+                    "moa: grace expiry after {}ms ({}ms since grace anchor, grace={}ms), {} pending, finalize={}",
                     dispatched_at.elapsed().as_millis(),
-                    first_qualifying_at.map_or(0, |t| t.elapsed().as_millis()),
+                    grace_anchor.map_or(0, |t| t.elapsed().as_millis()),
                     first_answer_grace.as_millis(),
                     total_workers.saturating_sub(total_finished),
                     grace_finalizes,
@@ -1055,5 +1062,56 @@ mod tests {
             }
             other => panic!("expected Decision::Answer, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn finalizing_tool_grace_stays_dispatch_relative_when_first_proposal_is_slow() {
+        let mut js = tokio::task::JoinSet::new();
+        let dispatched = vec![
+            spawn_worker(
+                &mut js,
+                "tool_worker",
+                WorkerRole::Specialist,
+                350,
+                Ok(tool_text("read", 0.85)),
+            ),
+            spawn_worker(
+                &mut js,
+                "slow1",
+                WorkerRole::Strong,
+                5_000,
+                Ok(tool_text("read", 0.9)),
+            ),
+            spawn_worker(
+                &mut js,
+                "slow2",
+                WorkerRole::Fast,
+                5_000,
+                Ok(tool_text("read", 0.9)),
+            ),
+        ];
+
+        let started = std::time::Instant::now();
+        let (_outputs, _summaries, decision) = gather_workers_incremental(
+            &mut js,
+            &dispatched,
+            &["read".to_string()],
+            None,
+            GatherPolicy {
+                first_answer_grace: Duration::from_millis(300),
+                grace_mode: GraceMode::Tool,
+                strong_patience: Duration::ZERO,
+                min_grace_answers: 1,
+                grace_finalizes: true,
+            },
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "finalizing tool grace must stay dispatch-relative (~350ms, not 350ms + 300ms = 650ms); got {elapsed:?}"
+        );
+        assert!(matches!(decision, Some(arbiter::Decision::ToolCall { .. })));
     }
 }

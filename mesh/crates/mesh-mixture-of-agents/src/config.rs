@@ -21,9 +21,11 @@ pub struct GatewayConfig {
     pub hedge_delay: Duration,
     /// Reducer timeout.
     pub reducer_timeout: Duration,
-    /// Post-first-answer grace: once the first qualifying answer (conf >= 0.5)
-    /// or tool proposal arrives, wait at most this long for slower peers (once
-    /// minimum draft requirements are met) before stopping collection. Zero
+    /// Straggler-cutoff grace window: on synthesizing collection turns
+    /// (`grace_finalizes == false`), waits at most this long after the first
+    /// qualifying answer (`conf >= 0.5`) once minimum draft requirements are
+    /// met; on finalizing turns (`grace_finalizes == true`, e.g. tool grace),
+    /// measured from turn dispatch so late proposals ship immediately. Zero
     /// disables entirely.
     pub first_answer_grace: Duration,
     /// Tier-gate patience: when the worker pool mixes a big-tier Strong

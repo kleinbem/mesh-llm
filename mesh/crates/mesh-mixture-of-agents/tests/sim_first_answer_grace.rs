@@ -1,8 +1,11 @@
-//! `first_answer_grace` starts when the first qualifying output arrives, not at
-//! turn dispatch: peers finishing inside the grace window after a slow (>grace)
-//! first answer still reach synthesis, while `strong_patience` holds and
-//! multi-draft refinement gates (`min_grace_answers = N - 1`) release promptly
-//! without stacking an extra grace window once their gate clears.
+//! Pin `first_answer_grace` collection timing on answer turns:
+//! 1. Peers finishing within `first_answer_grace` after a slow (>grace) first
+//!    answer still reach synthesis, while hung stragglers are cut off promptly.
+//! 2. Non-stacking regression guard: a fast small answer already held across
+//!    `strong_patience` (> `first_answer_grace`) releases immediately when
+//!    patience lapses without stacking an extra grace window.
+//! 3. Multi-draft refinement gates (`min_grace_answers = N - 1`) anchor on the
+//!    first qualifying answer rather than the `(N - 1)`-th worker.
 
 use async_trait::async_trait;
 use mesh_mixture_of_agents as moa;
@@ -50,6 +53,8 @@ struct FollowAfterFirst {
     first_landed: watch::Receiver<bool>,
     extra_delay: Duration,
     text: &'static str,
+    reducer_text: &'static str,
+    calls: AtomicUsize,
 }
 
 #[async_trait]
@@ -63,11 +68,17 @@ impl moa::ModelBackend for FollowAfterFirst {
         _timeout: Duration,
         _sampling: moa::SamplingParams,
     ) -> Result<Value, String> {
-        let mut rx = self.first_landed.clone();
-        let _ = rx.wait_for(|&landed| landed).await;
-        tokio::time::sleep(self.extra_delay).await;
+        let call_idx = self.calls.fetch_add(1, Ordering::Relaxed);
+        let content = if call_idx == 0 {
+            let mut rx = self.first_landed.clone();
+            let _ = rx.wait_for(|&landed| landed).await;
+            tokio::time::sleep(self.extra_delay).await;
+            self.text
+        } else {
+            self.reducer_text
+        };
         Ok(json!({
-            "choices": [{"message": {"content": self.text}, "finish_reason": "stop"}]
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}]
         }))
     }
 }
@@ -161,11 +172,15 @@ async fn same_tier_committee_collects_peers_inside_grace_after_slow_first_answer
         first_landed: first_rx.clone(),
         extra_delay: Duration::from_millis(30),
         text: "Draft B: check pg_stat_wal",
+        reducer_text: "SYNTHESIZED-COMMITTEE",
+        calls: AtomicUsize::new(0),
     });
     let w2 = Arc::new(FollowAfterFirst {
         first_landed: first_rx,
         extra_delay: Duration::from_millis(50),
         text: "Draft C: verify archive_command",
+        reducer_text: "SYNTHESIZED-COMMITTEE",
+        calls: AtomicUsize::new(0),
     });
     let w3_hung = Arc::new(DelayedBackend {
         delay: Duration::from_secs(30),
@@ -201,8 +216,8 @@ async fn same_tier_committee_collects_peers_inside_grace_after_slow_first_answer
         .filter(|w| w.succeeded)
         .count();
     assert!(
-        elapsed < Duration::from_secs(5),
-        "grace must still cut off the hung fourth peer instead of riding worker_timeout; took {elapsed:?}"
+        elapsed < Duration::from_millis(2200),
+        "grace (~1350ms expected) must cut off the hung fourth peer without stacking an extra window; took {elapsed:?}"
     );
     assert_eq!(
         succeeded, 3,
