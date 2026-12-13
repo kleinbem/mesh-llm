@@ -190,9 +190,11 @@ pub async fn connect_side_stream(endpoint: &str, transport_kind: i32) -> Result<
 pub async fn bind_side_stream(plugin_id: &str, stream_id: &str) -> Result<LocalListener> {
     #[cfg(unix)]
     {
+        // SAFETY: getuid has no arguments and no preconditions.
+        let uid = unsafe { libc::getuid() };
         bind_side_stream_in(
             &std::env::temp_dir(),
-            Path::new("/tmp"),
+            &Path::new("/tmp").join(format!("mesh-llm-{uid}")),
             plugin_id,
             stream_id,
         )
@@ -219,6 +221,9 @@ fn bind_side_stream_in(
     stream_id: &str,
 ) -> Result<LocalListener> {
     let path = side_stream_path(dir, fallback_dir, plugin_id, stream_id)?;
+    if path.parent() == Some(fallback_dir) {
+        ensure_private_dir(fallback_dir)?;
+    }
     if path.exists() {
         let _ = std::fs::remove_file(&path);
     }
@@ -262,6 +267,33 @@ fn side_stream_path(
                 fallback_dir.join(&name).display()
             )
         })
+}
+
+/// `/tmp` is shared, so the fallback is a per-user directory like tmux's
+/// `/tmp/tmux-<uid>`: anything another user could have planted there is refused.
+#[cfg(unix)]
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to create side stream dir {}", dir.display()));
+        }
+    }
+    let metadata = std::fs::symlink_metadata(dir)
+        .with_context(|| format!("Failed to inspect side stream dir {}", dir.display()))?;
+    // SAFETY: geteuid has no arguments and no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        bail!(
+            "Side stream dir {} must be a directory owned by the current user and inaccessible to others",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// The same check `UnixListener::bind` runs, so it matches every platform's
@@ -493,11 +525,45 @@ mod side_stream_path_tests {
     }
 
     #[tokio::test]
-    async fn binds_in_the_fallback_when_the_temp_dir_is_too_long() {
-        let fallback = TestDir::new(0);
-        let listener = bind_side_stream_in(&too_long_dir(), &fallback.path, "demo", UUID).unwrap();
+    async fn binds_in_a_private_fallback_when_the_temp_dir_is_too_long() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TestDir::new(0);
+        let fallback = root.path.join("private");
+        let listener = bind_side_stream_in(&too_long_dir(), &fallback, "demo", UUID).unwrap();
         let endpoint = PathBuf::from(listener.endpoint());
         assert!(is_hashed(&endpoint));
-        assert_eq!(endpoint.parent(), Some(fallback.path.as_path()));
+        assert_eq!(endpoint.parent(), Some(fallback.as_path()));
+        let mode = std::fs::metadata(&fallback).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_fallback_dir_open_to_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TestDir::new(0);
+        let fallback = root.path.join("shared");
+        std::fs::create_dir(&fallback).unwrap();
+        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_private_dir(&fallback).is_err());
+    }
+
+    #[test]
+    fn a_symlinked_fallback_dir_is_refused() {
+        let root = TestDir::new(0);
+        let target = root.path.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.path.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+    }
+
+    #[test]
+    fn the_private_fallback_dir_is_reused() {
+        let root = TestDir::new(0);
+        let fallback = root.path.join("private");
+        ensure_private_dir(&fallback).unwrap();
+        ensure_private_dir(&fallback).unwrap();
     }
 }
