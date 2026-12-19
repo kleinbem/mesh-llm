@@ -715,3 +715,13 @@ mod side_stream_path_tests {
         assert!(ensure_private_dir(&fallback, uid()));
     }
 }
+
+#[cfg(all(test, unix))]
+mod empty_tmpdir_probe {
+    #[tokio::test]
+    #[ignore = "probe: run with TMPDIR set by the caller"]
+    async fn probe_side_stream_endpoint() {
+        let listener = super::bind_side_stream("demo", "probe").await.unwrap();
+        println!("PROBE endpoint={}", listener.endpoint());
+    }
+}
