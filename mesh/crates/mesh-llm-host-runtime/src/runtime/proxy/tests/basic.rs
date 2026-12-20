@@ -382,7 +382,7 @@ async fn test_api_proxy_lemonade_integration_when_enabled() {
         return;
     }
 
-    let client = reqwest::Client::builder()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();

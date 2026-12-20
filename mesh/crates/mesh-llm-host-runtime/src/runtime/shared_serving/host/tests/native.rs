@@ -82,7 +82,7 @@ async fn composed_product_serves_two_meshes_from_one_native_model() -> Result<()
         .kill_on_drop(true)
         .spawn()?;
     let base = format!("http://127.0.0.1:{port}/api/shared-serving");
-    let client = reqwest::Client::builder()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         // Reconnect owns a bounded 30-second mesh admission attempt. Do not
         // cancel it with a shorter test-client deadline while QUIC recovers.
         .timeout(Duration::from_secs(45))

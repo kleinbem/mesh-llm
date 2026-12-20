@@ -68,7 +68,9 @@ async fn compatibility_ids_are_enriched_from_bounded_paginated_mesh_discovery() 
         }
     });
     let (inventory, chosen) = super::super::fetch_mesh_models(
-        &reqwest::Client::new(),
+        &mesh_llm_system::local_http::local_http_client_builder()
+            .build()
+            .unwrap(),
         &format!("http://{address}/v1/models"),
         &Some("org/llm:Q4".into()),
     )
@@ -92,7 +94,9 @@ async fn legacy_server_without_mesh_discovery_preserves_explicit_fallback() {
     });
     let mut inventory = ModelInventory::from_response(&json!({"data":[{"id":"legacy"}]}));
     enrich_from_mesh(
-        &reqwest::Client::new(),
+        &mesh_llm_system::local_http::local_http_client_builder()
+            .build()
+            .unwrap(),
         &format!("http://{address}/v1/models"),
         &mut inventory,
     )

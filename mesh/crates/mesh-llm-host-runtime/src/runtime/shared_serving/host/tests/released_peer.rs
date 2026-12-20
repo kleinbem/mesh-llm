@@ -66,7 +66,7 @@ async fn request_from_released_client(
     port: u16,
     process: &mut tokio::process::Child,
 ) -> Result<()> {
-    let client = reqwest::Client::builder()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .timeout(Duration::from_secs(90))
         .build()?;
     let base = format!("http://127.0.0.1:{port}/v1");

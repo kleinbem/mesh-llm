@@ -144,7 +144,9 @@ async fn installed_lifecycle_typed_router_denies_all_endpoints_and_commits_strea
             .await
             .unwrap();
     });
-    let client = reqwest::Client::new();
+    let client = mesh_llm_system::local_http::local_http_client_builder()
+        .build()
+        .unwrap();
     let denied = [
         (
             "/v1/chat/completions",

@@ -95,7 +95,11 @@ fn pick_port() -> u16 {
 fn wait_for_status(port: u16, timeout: Duration) -> Result<String, FixtureError> {
     let url = format!("http://127.0.0.1:{}/api/status", port);
     let deadline = Instant::now() + timeout;
+    // Polls the fixture node on 127.0.0.1: no TLS roots, so no CA bundle is needed.
     let client = reqwest::blocking::Client::builder()
+        .tls_certs_only([])
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| FixtureError::InvalidStatusResponse(e.to_string()))?;

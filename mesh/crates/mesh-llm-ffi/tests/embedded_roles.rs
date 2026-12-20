@@ -140,9 +140,18 @@ fn wait_for_model(base_url: &str) -> String {
         .enable_all()
         .build()
         .expect("HTTP runtime");
+    // The node's API on 127.0.0.1: no TLS roots, so no CA bundle is needed.
+    let client = reqwest::Client::builder()
+        .tls_certs_only([])
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .expect("HTTP client");
     for _ in 0..120 {
         let models = runtime.block_on(async {
-            reqwest::get(format!("{base_url}/models"))
+            client
+                .get(format!("{base_url}/models"))
+                .send()
                 .await
                 .ok()?
                 .json::<serde_json::Value>()

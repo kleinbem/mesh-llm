@@ -407,7 +407,9 @@ async fn typed_chat_joins_lifecycle_callbacks_and_channel_events_on_one_id() {
                 "stream": stream,
             })
         };
-        let response = reqwest::Client::new()
+        let response = mesh_llm_system::local_http::local_http_client_builder()
+            .build()
+            .unwrap()
             .post(format!("{base}{path}"))
             .json(&body)
             .send()
@@ -453,7 +455,9 @@ async fn typed_chat_joins_lifecycle_callbacks_and_channel_events_on_one_id() {
 async fn cancelled_typed_chat_keeps_the_one_id_on_its_terminal_channel_event() {
     let (probe, _) = attempt_policy_probe(None, false).await;
     let (base, server) = typed_server(&probe, true).await;
-    let mut response = reqwest::Client::new()
+    let mut response = mesh_llm_system::local_http::local_http_client_builder()
+        .build()
+        .unwrap()
         .post(format!("{base}/v1/chat/completions"))
         .json(&serde_json::json!({
             "model": MODEL,

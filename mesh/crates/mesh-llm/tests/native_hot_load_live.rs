@@ -20,8 +20,7 @@ async fn real_gguf_cold_load_idle_unload_and_reload() {
     let model = fixture_model();
     let model_bytes = model.metadata().unwrap().len();
     let mut server = Server::start(&model);
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();

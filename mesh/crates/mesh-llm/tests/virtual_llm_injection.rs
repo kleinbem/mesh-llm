@@ -67,12 +67,18 @@ fn find_small_model() -> Option<PathBuf> {
 
 /// Wait for llama-server to be ready on the given port.
 async fn wait_for_ready(port: u16, timeout_secs: u64) -> bool {
+    let client = mesh_llm_system::local_http::local_http_client_builder()
+        .build()
+        .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if tokio::time::Instant::now() > deadline {
             return false;
         }
-        if let Ok(resp) = reqwest::get(format!("http://127.0.0.1:{port}/health")).await
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .send()
+            .await
             && let Ok(body) = resp.json::<Value>().await
             && body["status"] == "ok"
         {
@@ -84,7 +90,9 @@ async fn wait_for_ready(port: u16, timeout_secs: u64) -> bool {
 
 /// Send a chat completion and return the assistant's content + reasoning.
 async fn chat(port: u16, question: &str, max_tokens: u32) -> (String, String) {
-    let client = reqwest::Client::new();
+    let client = mesh_llm_system::local_http::local_http_client_builder()
+        .build()
+        .unwrap();
     let body = json!({
         "model": "test",
         "messages": [{"role": "user", "content": question}],

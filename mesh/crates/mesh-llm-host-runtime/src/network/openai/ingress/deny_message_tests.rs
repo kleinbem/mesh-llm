@@ -218,9 +218,7 @@ async fn typed_completion(node: &mesh::Node, peer: bool) -> (u16, Value) {
             .await
             .unwrap();
     });
-    // The builder of a clean test environment may set a proxy.
-    let mut request = reqwest::Client::builder()
-        .no_proxy()
+    let mut request = mesh_llm_system::local_http::local_http_client_builder()
         .build()
         .unwrap()
         .post(url)

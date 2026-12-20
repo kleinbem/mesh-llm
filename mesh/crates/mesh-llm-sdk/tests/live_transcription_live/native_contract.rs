@@ -432,6 +432,8 @@ async fn discover(node: &MeshNode, inputs: &Inputs) -> Result<String> {
     // Subscribe to runtime status changes before the first list, so a model
     // becoming ready between a list and the wait still wakes the next list.
     let mut changes = reqwest::Client::builder()
+        .tls_certs_only([])
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()?
         .get(format!("{}/api/events", node.console_url()))
