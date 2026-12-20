@@ -83,7 +83,12 @@ pub(crate) fn run_trial_inner(
     )?;
 
     let request_timeout = std::time::Duration::from_secs(request.request_timeout_secs.max(1));
+    // Talks only to the trial child on 127.0.0.1, as `local_http_client_builder`
+    // clients do: no TLS roots, so no CA bundle is needed, no proxy, no redirects.
     let client = reqwest::blocking::Client::builder()
+        .tls_certs_only([])
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .timeout(request_timeout)
         .build()?;
     timings.setup_ms = elapsed_ms_since(setup_started);

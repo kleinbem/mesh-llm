@@ -579,6 +579,9 @@ impl MeshNodeBuilder {
     }
 }
 
+/// Client for the embedded node's OpenAI-compatible API on 127.0.0.1. Its
+/// [`http_client`](Self::http_client) is built for plain-HTTP loopback
+/// requests: no TLS roots, no proxy, no redirects.
 #[derive(Clone)]
 pub struct OpenAiClient {
     http: reqwest::Client,
@@ -587,9 +590,13 @@ pub struct OpenAiClient {
 }
 
 impl OpenAiClient {
+    /// `base_url` is the embedded node's own API on 127.0.0.1, so the client
+    /// needs no TLS roots and works on hosts without a CA bundle.
     pub(crate) fn new(base_url: impl Into<String>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: mesh_llm_system::local_http::local_http_client_builder()
+                .build()
+                .expect("a client without TLS roots builds"),
             base_url: base_url.into(),
             api_key: "mesh".to_string(),
         }
@@ -1191,6 +1198,32 @@ mod tests {
         let raw = client.stream_raw("responses", "{}".into()).await.unwrap();
         assert_eq!(raw.status().as_u16(), 422);
         server.await.unwrap();
+    }
+
+    // SSL_CERT_FILE and SSL_CERT_DIR point the system root loading at an empty
+    // file and directory, as on a Linux host without a CA bundle. The client
+    // only talks plain HTTP to the node's own API, so it must not need one.
+    #[test]
+    fn openai_client_works_without_a_ca_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_file = temp.path().join("empty.pem");
+        std::fs::write(&empty_file, "").unwrap();
+        let empty_dir = temp.path().join("certs");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let test = "embedded_node::tests::checked_and_raw_requests_preserve_provider_error_details";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("SSL_CERT_FILE", &empty_file)
+            .env("SSL_CERT_DIR", &empty_dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{test} failed without a CA bundle:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "{test} did not run:\n{stdout}");
     }
 
     #[test]
