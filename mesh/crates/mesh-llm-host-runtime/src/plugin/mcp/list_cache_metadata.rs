@@ -101,7 +101,9 @@ struct McpSession {
 
 impl McpSession {
     async fn open(url: &str, version: &'static str, inline_meta: bool) -> Self {
-        let client = reqwest::Client::new();
+        let client = mesh_llm_system::local_http::local_http_client_builder()
+            .build()
+            .unwrap();
         let mut params = json!({
             "protocolVersion": version,
             "capabilities": {},

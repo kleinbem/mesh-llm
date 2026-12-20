@@ -136,7 +136,7 @@ async fn check_in_memory_owner_config(
 ) {
     let url = handle.console_url();
     // The management listener handles one request per connection.
-    let client = reqwest::Client::builder()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .pool_max_idle_per_host(0)
         .build()
         .unwrap();
@@ -373,7 +373,7 @@ async fn inference_scenario() {
     let handle = start_embedded_node(config)
         .await
         .expect("restart serving after cancellation");
-    let client = reqwest::Client::builder()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .timeout(Duration::from_secs(30))
         .build()
         .unwrap();

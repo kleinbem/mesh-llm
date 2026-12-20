@@ -302,8 +302,7 @@ async fn unavailable_manifest_transport_is_recoverable_but_invalid_url_is_not() 
         let (connection, _) = listener.accept().unwrap();
         drop(connection);
     });
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let client = mesh_llm_system::local_http::local_http_client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .unwrap();

@@ -1064,7 +1064,9 @@ async fn remote_inventory_fetch_preserves_context_with_served_id() {
         stream.write_all(response.as_bytes()).await.unwrap();
     });
     let (inventory, chosen) = super::fetch_mesh_models(
-        &reqwest::Client::new(),
+        &mesh_llm_system::local_http::local_http_client_builder()
+            .build()
+            .unwrap(),
         &format!("http://{address}/v1/models"),
         &None,
     )

@@ -36,8 +36,7 @@ async fn browser_responses(streaming: bool) -> String {
         affinity::AffinityRouter::new(),
     ));
     let (address, management) = spawn_management_test_server(state).await;
-    let result = reqwest::Client::builder()
-        .no_proxy()
+    let result = mesh_llm_system::local_http::local_http_client_builder()
         .build()
         .unwrap()
         .post(format!("http://{address}/api/responses?trace=1"))

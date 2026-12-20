@@ -848,8 +848,9 @@ mod tests {
     use super::{
         build_apply_config_request, build_control_endpoint_request, build_guardrail_mode_request,
         build_lifecycle_request, control_bootstrap_lines, control_scan_refresh_lines,
-        display_backend_label, display_runtime_result, native_runtime_command_selection,
-        native_runtime_config_selector, owner_control_http, runtime_success_lines, yes_no,
+        display_backend_label, display_runtime_result, local_http_client_builder,
+        native_runtime_command_selection, native_runtime_config_selector, owner_control_http,
+        runtime_success_lines, yes_no,
     };
     use mesh_llm_cli::{BinaryFlavor, MeshGuardrailCliMode};
     use mesh_llm_host_runtime::command_support::plugin::{GpuAssignment, GpuConfig, MeshConfig};
@@ -1126,7 +1127,9 @@ mod tests {
         let port = listener.local_addr().expect("addr").port();
         tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
 
-        let response = reqwest::Client::new()
+        let response = local_http_client_builder()
+            .build()
+            .unwrap()
             .post(format!("http://127.0.0.1:{port}/api/runtime/load"))
             .send()
             .await

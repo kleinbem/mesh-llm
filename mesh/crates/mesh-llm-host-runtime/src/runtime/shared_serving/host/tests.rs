@@ -413,7 +413,9 @@ async fn management_http_requires_operator_authentication_for_reads_and_writes()
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = super::super::control::router(fixture.host.clone(), "private-operator-token");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = reqwest::Client::new();
+    let client = mesh_llm_system::local_http::local_http_client_builder()
+        .build()
+        .unwrap();
     let status = format!("{base}/api/shared-serving");
     let pause = format!("{status}/memberships/alpha/pause");
     assert_eq!(client.get(&status).send().await.unwrap().status(), 401);
