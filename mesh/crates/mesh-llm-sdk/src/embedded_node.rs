@@ -1193,6 +1193,32 @@ mod tests {
         server.await.unwrap();
     }
 
+    // SSL_CERT_FILE and SSL_CERT_DIR point the system root loading at an empty
+    // file and directory, as on a Linux host without a CA bundle. The client
+    // only talks plain HTTP to the node's own API, so it must not need one.
+    #[test]
+    fn openai_client_works_without_a_ca_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_file = temp.path().join("empty.pem");
+        std::fs::write(&empty_file, "").unwrap();
+        let empty_dir = temp.path().join("certs");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let test = "embedded_node::tests::checked_and_raw_requests_preserve_provider_error_details";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("SSL_CERT_FILE", &empty_file)
+            .env("SSL_CERT_DIR", &empty_dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{test} failed without a CA bundle:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains("1 passed"), "{test} did not run:\n{stdout}");
+    }
+
     #[test]
     fn sse_decoder_preserves_split_utf8_and_crlf_frames() {
         let mut decoder = SseDecoder::default();
