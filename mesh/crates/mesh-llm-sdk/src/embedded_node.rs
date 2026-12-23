@@ -1212,12 +1212,17 @@ mod tests {
         let empty_dir = temp.path().join("certs");
         std::fs::create_dir(&empty_dir).unwrap();
         let test = "embedded_node::tests::checked_and_raw_requests_preserve_provider_error_details";
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--exact", test, "--nocapture"])
             .env("SSL_CERT_FILE", &empty_file)
-            .env("SSL_CERT_DIR", &empty_dir)
-            .output()
-            .unwrap();
+            .env("SSL_CERT_DIR", &empty_dir);
+        // The default client honours proxy variables, so a runner's proxy
+        // would decide the result instead of the CA bundle.
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            child.env_remove(var).env_remove(var.to_ascii_lowercase());
+        }
+        let output = child.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
