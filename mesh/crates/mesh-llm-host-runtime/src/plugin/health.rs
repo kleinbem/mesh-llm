@@ -809,6 +809,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_model_list_reaches_the_grace_through_the_health_check() {
+        let (address, handle, _) = spawn_fake_models_server(vec![
+            (
+                "200 OK",
+                r#"{"data":[{"id":"demo","parameter_count_b":32}]}"#,
+            ),
+            ("200 OK", "<html>not json</html>"),
+            ("200 OK", "<html>not json</html>"),
+        ])
+        .await;
+        let endpoint = proto::EndpointManifest {
+            endpoint_id: "upstream".into(),
+            kind: proto::EndpointKind::Inference as i32,
+            transport_kind: proto::EndpointTransportKind::EndpointTransportHttp as i32,
+            protocol: Some("openai_compatible".into()),
+            address: Some(address),
+            ..Default::default()
+        };
+        let summary = running_summary();
+        let now = Instant::now();
+
+        let healthy = endpoint_health_for_summary(&summary, &endpoint, None, None, now).await;
+        assert_eq!(healthy.record.models, ["demo"]);
+
+        let degraded =
+            endpoint_health_for_summary(&summary, &endpoint, None, Some(&healthy), now).await;
+        assert_eq!(degraded.record.state, "degraded");
+        assert!(degraded.record.available);
+        assert_eq!(degraded.record.models, ["demo"]);
+        assert_eq!(degraded.record.parameter_counts_b.get("demo"), Some(&32.0));
+
+        let listing_none =
+            endpoint_health_for_summary(&summary, &endpoint, None, Some(&degraded), now).await;
+        assert!(listing_none.record.available);
+        assert!(listing_none.record.models.is_empty());
+
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn plugin_endpoint_preserves_models_until_withdrawal_and_refreshes_on_recovery() {
         let (address, handle, requests) = spawn_fake_models_server(vec![
             ("200 OK", r#"{"data":[{"id":"ollama-model"}]}"#),
