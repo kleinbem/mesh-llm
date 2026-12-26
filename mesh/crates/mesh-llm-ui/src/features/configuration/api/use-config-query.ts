@@ -4,7 +4,7 @@ import type { ModelsResponse, StatusPayload } from '@/lib/api/types'
 import type { ConfigurationHarnessData } from '@/features/app-tabs/types'
 import { useStatusQuery } from '@/features/network/api/use-status-query'
 import { useModelsQuery } from '@/features/network/api/use-models-query'
-import { pluginKeys } from '@/lib/query/query-keys'
+import { configKeys, pluginKeys } from '@/lib/query/query-keys'
 import {
   adaptStatusToConfiguration,
   applyRuntimeControlConfig,
@@ -21,7 +21,7 @@ import {
 } from '@/features/configuration/api/config-adapter-http'
 import { confirmPluginCommands } from '@/features/configuration/api/plugin-command-confirmation'
 
-const CONFIG_CONTROL_QUERY_KEY = ['configuration', 'runtime-control'] as const
+const CONFIG_CONTROL_QUERY_KEY = configKeys.runtimeControl()
 
 type ConfigQueryResult = {
   data: ConfigurationHarnessData | undefined

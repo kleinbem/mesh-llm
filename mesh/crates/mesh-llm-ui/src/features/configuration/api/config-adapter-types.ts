@@ -116,6 +116,7 @@ export type RuntimeConfigConstraint =
 
 export type RuntimeControlConfigSnapshot = {
   revision: number
+  config_hash?: string
   config: RuntimeControlMeshConfig
   [key: string]: unknown
 }
